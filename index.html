@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>다희 런 🏃‍♀️</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+      background: #1a1a2e;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    #wrapper {
+      position: relative;
+      width: 820px;
+      height: 400px;
+      max-width: 100vw;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+      border-radius: 14px;
+      overflow: hidden;
+      background: #87CEEB;
+    }
+
+    canvas { display: block; width: 100%; height: 100%; }
+
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: rgba(255,255,255,0.90);
+      backdrop-filter: blur(6px);
+    }
+    .screen.hidden { display: none; }
+    .screen h1 { font-size: 2.2rem; color: #222; }
+    .screen .sub { font-size: 1rem; color: #555; }
+    .hint {
+      font-size: 0.82rem;
+      background: #eee;
+      padding: 5px 14px;
+      border-radius: 20px;
+      color: #888;
+    }
+    button {
+      margin-top: 6px;
+      padding: 11px 30px;
+      font-size: 1.1rem;
+      font-weight: bold;
+      color: #fff;
+      background: #4f46e5;
+      border: none;
+      border-radius: 30px;
+      cursor: pointer;
+      transition: transform .1s, background .2s;
+    }
+    button:hover  { background: #4338ca; transform: translateY(-2px); }
+    button:active { transform: translateY(0); }
+
+    #hud {
+      position: absolute;
+      top: 12px; right: 16px;
+      font-size: 1.2rem;
+      font-weight: 900;
+      color: #fff;
+      text-shadow: 2px 2px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+      pointer-events: none;
+      user-select: none;
+    }
+    #hud.hidden { display: none; }
+  </style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="c"></canvas>
+
+  <div id="startScreen" class="screen">
+    <div style="font-size:3rem">🏠</div>
+    <h1>다희 런 🏃‍♀️</h1>
+    <p class="sub">자취방에서 출발! 교수님을 피해 달려라!</p>
+    <p id="bestOnStart" class="hint"></p>
+    <p class="hint">스페이스바 / 화면 터치로 점프</p>
+    <button id="startBtn">출발하기!</button>
+  </div>
+
+  <div id="overScreen" class="screen hidden">
+    <div style="font-size:3rem">😱</div>
+    <h1>F학점...</h1>
+    <p class="sub">교수님께 걸리고 말았습니다!</p>
+    <p id="scoreResult" style="font-size:1.3rem;font-weight:bold;color:#4f46e5"></p>
+    <p id="bestResult" style="font-size:0.95rem;color:#888"></p>
+    <button id="retryBtn">다시 달리기</button>
+    <button id="homeBtn2" style="background:#888;margin-top:0">처음으로</button>
+  </div>
+
+  <div id="hud" class="hidden"><span id="scoreTxt"></span></div>
+</div>
+
+<script>
+(function () {
+  const canvas = document.getElementById('c');
+  const ctx    = canvas.getContext('2d');
+  const wrap   = document.getElementById('wrapper');
+
+  const startScreen  = document.getElementById('startScreen');
+  const overScreen   = document.getElementById('overScreen');
+  const hud          = document.getElementById('hud');
+  const scoreTxt     = document.getElementById('scoreTxt');
+  const scoreResult  = document.getElementById('scoreResult');
+  const bestResult   = document.getElementById('bestResult');
+  const bestOnStart  = document.getElementById('bestOnStart');
+
+  document.getElementById('startBtn').addEventListener('click', startGame);
+  document.getElementById('retryBtn').addEventListener('click', startGame);
+  document.getElementById('homeBtn2').addEventListener('click', showStart);
+
+  /* ── Resize ── */
+  function resize() {
+    canvas.width  = wrap.clientWidth;
+    canvas.height = wrap.clientHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  /* ── Dahee Image (try both filenames) ── */
+  const faceImg = new Image();
+  let faceLoaded = false;
+  function tryLoad(src) {
+    const img = new Image();
+    img.onload = () => { faceImg.src = img.src; faceLoaded = true; };
+    img.onerror = null;
+    img.src = src;
+  }
+  tryLoad('./dahee.jpg');
+  setTimeout(() => { if (!faceLoaded) tryLoad('./dehee.jpg'); }, 300);
+
+  /* ── Choi (교수님) Image ── */
+  const choiImg = new Image();
+  let choiLoaded = false;
+  choiImg.onload = () => { choiLoaded = true; };
+  choiImg.src = './choi.jpg';
+
+  /* ── Constants ── */
+  const TOTAL_DIST = 2000;
+  const GROUND_OFFSET = 52;
+  function groundY() { return canvas.height - GROUND_OFFSET; }
+
+  /* ── Parallax layers state ── */
+  let bgX = 0; // scrolled amount
+
+  /* ── Player ── */
+  const P = {
+    x: 70, y: 0, w: 58, h: 58,
+    dy: 0, gravity: 0.55, jumpForce: 12.5,
+    onGround: false,
+
+    reset() {
+      this.y = groundY() - this.h;
+      this.dy = 0;
+      this.onGround = true;
+    },
+    jump() {
+      if (this.onGround) { this.dy = -this.jumpForce; this.onGround = false; }
+    },
+    update() {
+      const gy = groundY();
+      this.dy += this.gravity;
+      this.y  += this.dy;
+      if (this.y + this.h >= gy) {
+        this.y = gy - this.h;
+        this.dy = 0;
+        this.onGround = true;
+      }
+    },
+    draw() {
+      const cx = this.x + this.w / 2;
+      const cy = this.y + this.h / 2;
+      const r  = this.w / 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.closePath();
+      if (faceLoaded) {
+        ctx.clip();
+        ctx.drawImage(faceImg, this.x, this.y, this.w, this.h);
+        ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#ffcc99';
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        ctx.font = '44px sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        ctx.fillText('👧', cx, cy + 2);
+      }
+      ctx.restore();
+    }
+  };
+
+  /* ── Obstacles (바닥 달려오기 + 하늘 낙하 혼합!) ── */
+  let obstacles = [];
+  const FALL_GRAVITY = 0.52;
+
+  function spawnObstacle() {
+    const w = 56, h = 56;
+
+    // 🏃 바닥형: 항상 생성
+    obstacles.push({
+      type: 'ground',
+      x: canvas.width + 10,
+      y: groundY() - h,
+      w, h,
+    });
+
+    // ⬇️ 낙하형: 항상 동시에 생성 (다른 X 위치)
+    const minX = P.x + 100;
+    const maxX = canvas.width - w - 20;
+    const x = minX + Math.random() * Math.max(0, maxX - minX);
+    obstacles.push({
+      type: 'drop',
+      x, y: -h - 10,
+      w, h,
+      dy: 0,
+      landed: false,
+      landedTimer: 0,
+    });
+  }
+
+  function drawCircleImg(img, x, y, w, h, outlineColor) {
+    const cx = x + w / 2, cy = y + h / 2, r = w / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(img, x, y, w, h);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = outlineColor;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function updateObstacles() {
+    const interval = Math.max(30, 100 - Math.floor(frames / 300) * 10);
+    if (frames > 60 && frames % interval === 0) spawnObstacle();
+
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      const o = obstacles[i];
+      const gy = groundY();
+      let remove = false;
+
+      if (o.type === 'ground') {
+        // ── 바닥형: 왼쪽으로 이동 ──
+        o.x -= speed;
+
+        // 화면 밖으로 나가면 제거
+        if (o.x + o.w < 0) { obstacles.splice(i, 1); continue; }
+
+        // 라벨
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillStyle = '#c0392b';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText('교수님!', o.x + o.w / 2, o.y - 5);
+        ctx.textAlign = 'left';
+
+      } else {
+        // ── 낙하형 ──
+        if (!o.landed) {
+          o.dy += FALL_GRAVITY;
+          o.y  += o.dy;
+
+          // 경고 표시 (화면 밖에 있을 때)
+          if (o.y < 0) {
+            ctx.font = 'bold 14px sans-serif';
+            ctx.fillStyle = '#e74c3c';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText('⚠️교수님', o.x + o.w / 2, 4);
+            ctx.fillText('↓', o.x + o.w / 2, 22);
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'alphabetic';
+          }
+
+          // 착지
+          if (o.y + o.h >= gy) {
+            o.y = gy - o.h;
+            o.dy = 0;
+            o.landed = true;
+          }
+        } else {
+          // 착지 후 70프레임 머물다 제거
+          o.landedTimer++;
+          if (o.landedTimer > 70) { obstacles.splice(i, 1); continue; }
+
+          // 착지 라벨
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillStyle = '#c0392b';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText('교수님!', o.x + o.w / 2, o.y - 5);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      // 교수님 이미지 그리기
+      if (choiLoaded) {
+        drawCircleImg(choiImg, o.x, o.y, o.w, o.h, '#c0392b');
+      } else {
+        ctx.font = '50px sans-serif';
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
+        ctx.fillText('👨‍🏫', o.x, o.y);
+      }
+
+      // 충돌 판정
+      const m = 10;
+      if (P.x+m < o.x+o.w-m && P.x+P.w-m > o.x+m &&
+          P.y+m < o.y+o.h-m && P.y+P.h-m > o.y+m) {
+        triggerOver(); return;
+      }
+    }
+  }
+
+  /* ── Background ── */
+  // Hill heights array for parallax hills
+  const HILL_COLORS = ['#5a8f3c','#4a7a30','#3d6626'];
+
+  function drawSky() {
+    // gradient sky
+    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.65);
+    grad.addColorStop(0,   '#5bc8f5');
+    grad.addColorStop(0.6, '#a8dff7');
+    grad.addColorStop(1,   '#d4f1ff');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Parallax hill layer
+  function drawHillLayer(color, speed_mult, amplitude, yBase, xOffset) {
+    const period = 420;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, canvas.height);
+    for (let x = 0; x <= canvas.width; x += 4) {
+      const scrolled = bgX * speed_mult + xOffset;
+      const y = yBase
+        - Math.sin((x + scrolled) / period * Math.PI * 2) * amplitude
+        - Math.sin((x + scrolled) / (period * 0.6) * Math.PI * 2) * (amplitude * 0.4);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(canvas.width, canvas.height);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Scrolling apartment buildings in background
+  const BG_BUILDINGS = Array.from({ length: 6 }, (_, i) => ({
+    relX: i * 180,
+    w: 70 + (i % 3) * 20,
+    h: 80 + (i % 4) * 25,
+    floors: 3 + (i % 3),
+    color: ['#c8b99a','#bfb09a','#d4c5a9','#c2b280'][i % 4]
+  }));
+
+  function drawBuildings() {
+    BG_BUILDINGS.forEach(b => {
+      // infinite scroll
+      const scrollW = BG_BUILDINGS.length * 180;
+      let bx = ((b.relX - bgX * 0.25) % scrollW + scrollW) % scrollW - 20;
+      const by = canvas.height - GROUND_OFFSET - b.h;
+
+      // building body
+      ctx.fillStyle = b.color;
+      ctx.fillRect(bx, by, b.w, b.h);
+
+      // roof line darker
+      ctx.fillStyle = 'rgba(0,0,0,0.15)';
+      ctx.fillRect(bx, by, b.w, 6);
+
+      // windows
+      ctx.fillStyle = 'rgba(150,220,255,0.8)';
+      const wW = 12, wH = 14, cols = Math.floor(b.w / 22), gap = (b.w - cols * wW) / (cols + 1);
+      for (let row = 0; row < b.floors; row++) {
+        for (let col = 0; col < cols; col++) {
+          ctx.fillRect(bx + gap + col * (wW + gap), by + 14 + row * 22, wW, wH);
+        }
+      }
+    });
+  }
+
+  // Starting apartment (first frames only) — fades left as you run
+  function drawStartApartment() {
+    const progress = bgX / 300; // fades out after 300px scroll
+    if (progress >= 1) return;
+    const alpha = 1 - progress;
+    const ax = -bgX * 0.8 + 10; // stays near start
+    const ah = 180, aw = 100;
+    const ay = groundY() - ah;
+
+    ctx.globalAlpha = alpha;
+    // body
+    ctx.fillStyle = '#c2b280';
+    ctx.fillRect(ax, ay, aw, ah);
+    // sign
+    ctx.fillStyle = '#8B0000';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🏠 다희 자취방', ax + aw/2, ay - 10);
+    ctx.textAlign = 'left';
+    // door
+    ctx.fillStyle = '#7a5c3a';
+    ctx.fillRect(ax + 35, ay + ah - 35, 30, 35);
+    // windows
+    ctx.fillStyle = 'rgba(150,220,255,0.85)';
+    [[10,20],[55,20],[10,60],[55,60],[10,100],[55,100]].forEach(([wx,wy]) => {
+      ctx.fillRect(ax + wx, ay + wy, 28, 25);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // 명신관 goal building
+  function drawGoal(dist) {
+    const progress = 1 - dist / TOTAL_DIST;
+    const gx = canvas.width - progress * (canvas.width + 220) + 220;
+    if (gx >= canvas.width + 10) return;
+
+    const gh = 200, gw = 170;
+    const gy = groundY() - gh;
+
+    // main body
+    ctx.fillStyle = '#d4b483';
+    ctx.fillRect(gx, gy, gw, gh);
+
+    // Korean-style roof
+    ctx.fillStyle = '#5c4a1e';
+    ctx.beginPath();
+    ctx.moveTo(gx - 18, gy);
+    ctx.lineTo(gx + gw/2, gy - 55);
+    ctx.lineTo(gx + gw + 18, gy);
+    ctx.fill();
+    // inner roof layer
+    ctx.fillStyle = '#7a6230';
+    ctx.beginPath();
+    ctx.moveTo(gx + 5, gy);
+    ctx.lineTo(gx + gw/2, gy - 38);
+    ctx.lineTo(gx + gw - 5, gy);
+    ctx.fill();
+
+    // windows grid
+    ctx.fillStyle = 'rgba(120,200,255,0.85)';
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 3; col++) {
+        ctx.fillRect(gx + 15 + col * 50, gy + 18 + row * 44, 32, 30);
+      }
+    }
+
+    // label
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('명신관', gx + gw/2, gy - 72);
+
+    // flag
+    if (gx < canvas.width * 0.55) {
+      ctx.font = '28px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('🚩', gx + gw/2 - 14, gy - 105);
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function drawGround() {
+    // sidewalk/road
+    ctx.fillStyle = '#a0896a';
+    ctx.fillRect(0, groundY(), canvas.width, GROUND_OFFSET);
+    // grass strip
+    ctx.fillStyle = '#4e8c2e';
+    ctx.fillRect(0, groundY(), canvas.width, 10);
+    // road lane marks
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    const laneY = groundY() + 28;
+    for (let i = 0; i < 12; i++) {
+      const lx = ((i * 90 - bgX * 0.9) % (canvas.width + 90) + canvas.width + 90) % (canvas.width + 90) - 45;
+      ctx.fillRect(lx, laneY, 50, 5);
+    }
+  }
+
+  function drawBackground(dist) {
+    drawSky();
+    // hills (back → front, parallax)
+    drawHillLayer('#3a5c28', 0.05, 55, canvas.height - GROUND_OFFSET - 40, 0);
+    drawHillLayer('#4a7a30', 0.12, 42, canvas.height - GROUND_OFFSET - 25, 150);
+    drawHillLayer('#5a8f3c', 0.20, 30, canvas.height - GROUND_OFFSET - 10, 300);
+
+    drawBuildings();
+    drawStartApartment();
+    drawGoal(dist);
+    drawGround();
+  }
+
+  /* ── Score ── */
+  let bestScore = parseInt(localStorage.getItem('daheerun_best') || '0');
+
+  /* ── Game loop ── */
+  let state = 'START';
+  let rafId, frames, speed, score;
+
+  function loop() {
+    if (state !== 'PLAYING') return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    drawBackground(0); // 무한 모드: 명신관 없음
+    P.update();
+    updateObstacles();
+    P.draw();
+
+    score = Math.floor(frames / 6);
+    scoreTxt.textContent = `점수: ${score}  🏆 최고: ${bestScore}`;
+    frames++;
+    bgX += speed;
+
+    if (frames % 250 === 0 && speed < 18) speed += 1.2;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  /* ── State helpers ── */
+  function startGame() {
+    obstacles = []; frames = 0; speed = 6; score = 0;
+    bgX = 0;
+    P.reset();
+    hide(startScreen); hide(overScreen);
+    hud.classList.remove('hidden');
+    state = 'PLAYING';
+    rafId = requestAnimationFrame(loop);
+  }
+  function triggerOver() {
+    state = 'OVER';
+    cancelAnimationFrame(rafId);
+    hud.classList.add('hidden');
+    score = Math.floor(frames / 6);
+    if (score > bestScore) {
+      bestScore = score;
+      localStorage.setItem('daheerun_best', bestScore);
+    }
+    scoreResult.textContent = `이번 점수: ${score}점`;
+    bestResult.textContent  = `🏆 최고 기록: ${bestScore}점`;
+    show(overScreen);
+  }
+  function showStart() {
+    state = 'START';
+    hide(overScreen);
+    bestOnStart.textContent = bestScore > 0 ? `🏆 최고 기록: ${bestScore}점` : '아직 기록 없음';
+    show(startScreen);
+    drawBackground(0);
+  }
+  function show(el) { el.classList.remove('hidden'); }
+  function hide(el) { el.classList.add('hidden'); }
+
+  /* ── Input ── */
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.key === ' ') {
+      e.preventDefault();
+      if (state === 'PLAYING') P.jump();
+    }
+  });
+  wrap.addEventListener('pointerdown', e => {
+    if (e.target.tagName === 'BUTTON') return;
+    if (state === 'PLAYING') P.jump();
+  });
+
+  /* ── Initial static frame ── */
+  resize();
+  bestOnStart.textContent = bestScore > 0 ? `🏆 최고 기록: ${bestScore}점` : '아직 기록 없음';
+  drawBackground(0);
+})();
+</script>
+</body>
+</html>
